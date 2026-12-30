@@ -208,7 +208,7 @@ def story_plan(
         ax.text(
             label.x, label.y, label.text, ha="center", va="center_baseline", rotation=label.angle, rotation_mode="anchor",
             fontsize=label.size, color="#1F2933", zorder=5,
-            bbox=white if any(line_crosses(line, label) for line in lines + grey) else None,
+            bbox=white if label.leader or any(line_crosses(line, label) for line in lines + grey) else None,
         )
     keys = [Line2D([], [], color=color, linewidth=3.2, label=name) for _, color, name in BANDS]
     keys.append(Line2D([], [], color=RED, linewidth=3.2, label="over 1.00, or FAIL"))
