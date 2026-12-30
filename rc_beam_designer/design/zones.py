@@ -61,6 +61,26 @@ def _between(stations: list[StationResult], a: float, b: float) -> list[StationR
     return [s for s in stations if lo <= round(s.station_m, 4) <= hi]
 
 
+def governing_combos(beam: BeamModel, ratios: ZoneRatios | float) -> dict[str, dict[str, str]]:
+    """The combination behind each design force of each zone, over the same lengths as in update_zones."""
+    found: dict[str, dict[str, str]] = {zone.name: {} for zone in beam.zones}
+    if not beam.stations:
+        return found
+    k = as_ratios(ratios)
+    extension = max(beam.geometry.h_mm, 12 * LARGEST_BAR_MM) / 1000
+    for zone, top, bottom, stirrups in zip(beam.zones, *(zone_limits(beam, x) for x in (k.top, k.bottom, k.stirrups))):
+        for name, (a, b), force in (
+            ("Mu+", (bottom[0] - extension, bottom[1] + extension), lambda s: s.m3_kN_m),
+            ("Mu-", (top[0] - extension, top[1] + extension), lambda s: -s.m3_kN_m),
+            ("Vu", stirrups, lambda s: abs(s.v2_kN)),
+            ("Tu", (min(top[0], stirrups[0]), max(top[1], stirrups[1])), lambda s: abs(s.t_kN_m)),
+        ):
+            worst = max(_between(beam.stations, a, b), key=force)
+            if force(worst) > 0.05:  # less is shown as zero
+                found[zone.name][name] = worst.combo
+    return found
+
+
 def update_zones(beam: BeamModel, ratios: ZoneRatios | float) -> None:
     """Set the beam and zone design forces. Reinforcement is kept.
 

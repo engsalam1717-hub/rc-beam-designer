@@ -26,6 +26,7 @@ Production-oriented Windows desktop application (Python + PySide6) for importing
 - **Status:** PASS, REVIEW (detailing needs attention) or FAIL (not strong enough), in the table and on a plan of each story.
 - **Projects:** save and open `.rcbeam` files.
 - **Output:** Word calculation note with equations, numbers and ACI clauses (PDF if Word is installed), and an Excel workbook.
+- **Short or detailed note:** the short note has the full calculation of the most stressed beam of each type, and of every beam that does not pass, with a table for the others. The detailed note calculates every beam. Both have the loads and combinations, the earthquake values, the ETABS combination behind each force, and a plan of each story coloured by needed / capacity.
 
 Checks follow ACI 318-19: flexure with T sections and two bar layers, shear, torsion combined with shear, and bar and stirrup spacing.
 

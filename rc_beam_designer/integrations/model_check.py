@@ -34,6 +34,13 @@ class LoadCase:
     finished: bool
 
 
+CASE_KINDS = {
+    1: "Linear static", 2: "Nonlinear static", 3: "Modal", 4: "Response spectrum", 5: "Time history", 6: "Time history",
+    7: "Time history", 8: "Time history", 10: "Buckling",
+}
+LOAD_KINDS = {1: "Dead", 2: "Super dead", 3: "Live", 4: "Reducible live", 5: "Earthquake", 6: "Wind", 7: "Snow", 11: "Roof live"}
+
+
 @dataclass
 class CheckItem:
     level: str
@@ -108,6 +115,32 @@ class SeismicDirection:
             ("Scale factor now", show(self.scale, 4, " m/s²")),
             ("Scale factor needed", show(self.scale_needed, 4 if self.multiplier == 1.0 else 3, " m/s²")),
         ]
+
+
+@dataclass
+class LoadInfo:
+    """Loads of the ETABS model at the last import, kept in the project for the calculation note."""
+
+    cases: list[list[str]] = field(default_factory=list)  # name, type, load, used by the chosen combinations
+    combos: list[list[str]] = field(default_factory=list)  # name, formula
+    has_earthquake: bool = False
+    seismic: list[SeismicDirection] = field(default_factory=list)
+
+
+def load_info(cases: dict[str, LoadCase], combos: list[ComboInfo], chosen: list[str], check: ModelCheck | None) -> LoadInfo:
+    known = {c.name: c for c in combos}
+    names = dict.fromkeys(n for n in chosen if n in known)
+    names.update(dict.fromkeys(p for n in list(names) for p in known[n].parts if p in known))
+    used = {case for n in names for case in known[n].cases}
+    return LoadInfo(
+        cases=[
+            [name, CASE_KINDS.get(c.kind, "Other"), LOAD_KINDS.get(c.design, "Other"), "Yes" if name in used else "No"]
+            for name, c in cases.items() if name in used or not c.automatic and c.kind != 3
+        ],
+        combos=[[n, known[n].full_formula] for n in names],
+        has_earthquake=any(c.design == QUAKE and not c.automatic for c in cases.values()),
+        seismic=list(check.seismic) if check else [],
+    )
 
 
 @dataclass

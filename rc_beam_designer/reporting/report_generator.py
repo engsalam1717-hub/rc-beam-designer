@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from pathlib import Path
 
 from docx import Document
+from docx.enum.section import WD_ORIENT, WD_SECTION
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement, parse_xml
@@ -15,7 +17,7 @@ from rc_beam_designer.design.design_engine import NOT_COVERED
 from rc_beam_designer.design.development import lap_rows
 from rc_beam_designer.design.quantities import Quantities, beam_quantities, total
 from rc_beam_designer.design.types import BeamGroup, group_beams, schedule, web_size
-from rc_beam_designer.design.zones import bar_limits
+from rc_beam_designer.design.zones import bar_limits, governing_combos
 from rc_beam_designer.models.beam import (
     STATUS_ORDER,
     BeamModel,
@@ -30,6 +32,7 @@ from rc_beam_designer.models.beam import (
 from rc_beam_designer.reporting.calc_note import NoteSection, build_note
 from rc_beam_designer.reporting.equations import to_omml
 from rc_beam_designer.reporting.sketches import demand_diagram, section_sketch
+from rc_beam_designer.reporting.story_plan import story_plan
 
 logger = logging.getLogger(__name__)
 STATUS_RGB = {"PASS": "1B8A4B", "REVIEW": "B86E00", "FAIL": "C62828", "OK": "1B8A4B", "NOT OK": "C62828"}
@@ -152,15 +155,17 @@ class ReportGenerator:
         results: dict[str, BeamResult],
         out_dir: Path,
         pdf: bool = True,
-        governing_only: bool = False,
+        short: bool = False,
     ) -> Path:
-        """governing_only: calculations for the most stressed beam of each group."""
+        """short: calculations for the most stressed beam of each type, and a table for the others."""
         self.ratio = data.settings.ratios
         self.marks = schedule(data.beams, data.types)[1]  # as in the drawing, also when only some beams are reported
         groups = group_beams(beams)
         doc = Document()
         self._page_setup(doc, data.meta)
         self._cover(doc, data)
+        self._loads(doc, data)
+        self._earthquake(doc, data)
         self._summary(doc, beams, results)
         doc.add_heading("Beam types", level=1)
         doc.add_paragraph("Beams with the same section and bars are grouped. Bars: through + (extra at left / middle / right).").paragraph_format.keep_with_next = True
@@ -169,14 +174,14 @@ class ReportGenerator:
         self._quantities(doc, beams)
         self._laps(doc, beams)
 
-        shown = beams
-        if governing_only:
-            chosen = {max(g.beams, key=lambda b: results[b.id].max_utilization).id for g in groups}
-            shown = [b for b in beams if b.id in chosen]
         img_dir = out_dir / "report_images"
         img_dir.mkdir(exist_ok=True)
-        for number, beam in enumerate(shown, start=1):
-            self._beam(doc, data, beam, results[beam.id], img_dir, number)
+        self._plans(doc, data, beams, results, img_dir)
+        if short:
+            self._types(doc, data, groups, results, img_dir)
+        else:
+            for number, beam in enumerate(beams, start=1):
+                self._beam(doc, data, beam, results[beam.id], img_dir, number, new_page=number > 1)
 
         out_docx = out_dir / "RC_Beam_Calculation_Note.docx"
         doc.save(out_docx)
@@ -251,6 +256,104 @@ class ReportGenerator:
         for line in lines:
             doc.add_paragraph(line, style="List Bullet").paragraph_format.space_after = Pt(1)
 
+    @staticmethod
+    def _loads(doc: Document, data: ProjectData) -> None:
+        doc.add_heading("Loads and combinations", level=1).paragraph_format.page_break_before = True
+        loads = data.loads
+        if loads is None:
+            doc.add_paragraph("Not available: this project was imported before the program kept the loads. Import the beams again.")
+            return
+        if loads.cases:
+            doc.add_paragraph("Load cases of the ETABS model.").paragraph_format.keep_with_next = True
+            _table(doc, [["Load case", "Type", "Load", "In the combinations below"], *loads.cases], [5.5, 4.4, 3.5, 4.0])
+        else:
+            doc.add_paragraph("The load cases were not read from ETABS.")
+        doc.add_paragraph("Combinations used for the design, with the factors as they are in ETABS.").paragraph_format.keep_with_next = True
+        _table(doc, [["Combination", "Formula"], *loads.combos], [4.0, 13.4])
+
+    @staticmethod
+    def _earthquake(doc: Document, data: ProjectData) -> None:
+        doc.add_heading("Earthquake", level=1).paragraph_format.page_break_before = data.loads is not None
+        loads = data.loads
+        if loads is None:
+            doc.add_paragraph("Not available: this project was imported before the program kept these values. Import the beams again.")
+            return
+        if not loads.seismic:
+            doc.add_paragraph(
+                "Not available: the values were not read from ETABS." if loads.has_earthquake or not loads.cases
+                else "The model has no earthquake load case."
+            )
+            return
+        rows = [replace(d, limit=data.settings.spectrum_limit) for d in loads.seismic]
+        columns = [d.rows() for d in rows]
+        doc.add_paragraph("Values from the ETABS model at the last import.").paragraph_format.keep_with_next = True
+        _table(
+            doc,
+            [["", *(f"Direction {d.direction}" for d in rows)], *([line[0][0], *(value for _, value in line)] for line in zip(*columns))],
+            [6.6, 5.4, 5.4],
+        )
+        for d in rows:
+            if d.ratio is None:
+                doc.add_paragraph(f"Direction {d.direction}: the ratio is not available, because a base shear is missing in ETABS.")
+                continue
+            text = f"Direction {d.direction}: Vt / V = {d.ratio:.1%}, " + (
+                f"at least {d.limit:.0%}: OK." if d.enough else
+                f"less than {d.limit:.0%}: NOT OK. Multiply the scale factor of {d.spectrum_case} by {d.multiplier:.4f}, then run "
+                "ETABS and import again."
+            )
+            run = doc.add_paragraph().add_run(text)
+            run.font.bold = not d.enough
+            run.font.color.rgb = RGBColor.from_string(STATUS_RGB["OK" if d.enough else "NOT OK"])
+
+    def _plans(self, doc: Document, data: ProjectData, beams: list[BeamModel], results, img_dir: Path) -> None:
+        """A landscape page for each story, then upright pages again."""
+        stories = list(dict.fromkeys(b.story for b in sorted(beams, key=lambda b: -b.elevation_m)))
+        wanted = {b.id for b in beams}
+        section = doc.add_section(WD_SECTION.NEW_PAGE)
+        section.orientation, section.page_width, section.page_height = WD_ORIENT.LANDSCAPE, Cm(29.7), Cm(21)
+        for number, story in enumerate(stories, start=1):
+            doc.add_heading(f"Plan of {story}", level=1).paragraph_format.page_break_before = number > 1
+            doc.add_paragraph("CAD mark and largest needed / capacity of each beam.").paragraph_format.keep_with_next = True
+            mine = [b for b in data.beams if b.story == story]
+            path = story_plan(
+                [b for b in mine if b.id in wanted], [b for b in mine if b.id not in wanted], results, self.marks,
+                img_dir / f"plan_{number:02d}.png",
+            )
+            doc.add_picture(str(path), width=Cm(24.5))
+            doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
+        section = doc.add_section(WD_SECTION.NEW_PAGE)
+        section.orientation, section.page_width, section.page_height = WD_ORIENT.PORTRAIT, Cm(21), Cm(29.7)
+
+    def _types(self, doc: Document, data: ProjectData, groups: list[BeamGroup], results, img_dir: Path) -> None:
+        """The short note: one chapter for each type."""
+        number = 0
+        for place, group in enumerate(groups):
+            worst = max(group.beams, key=lambda b: (STATUS_ORDER[results[b.id].status], results[b.id].max_utilization))
+            full = [worst] + [b for b in group.beams if b is not worst and results[b.id].status != "PASS"]
+            rest = [b for b in group.beams if not any(b is x for x in full)]
+            count = len(group.beams)
+            kind = group.name if group.name.startswith("Similar") else f"Type {group.name}"
+            doc.add_heading(f"{kind}, CAD mark {self.marks.get(worst.id, '-')}: {count} beam{'s' if count > 1 else ''}", level=1).paragraph_format.page_break_before = place > 0
+            text = "Full calculation of the most stressed beam"
+            if len(full) > 1:
+                text += " and of every beam that does not pass"
+            doc.add_paragraph(f"{text}{'. The other beams are in the table at the end of this chapter' if rest else ''}.")
+            for i, beam in enumerate(full):
+                number += 1
+                self._beam(doc, data, beam, results[beam.id], img_dir, number, level=2, new_page=i > 0)
+            if rest:
+                doc.add_heading(f"Other beams of {'type ' + group.name if kind.startswith('Type') else group.name}", level=2)
+                rows = [["Story", "Beam", "Clear span (m)", "Mu+", "Mu-", "Vu", "Tu", "Max ratio", "Long-term defl. (mm)", "Status"]]
+                for b in sorted(rest, key=lambda b: -results[b.id].max_utilization):
+                    r, d, x = results[b.id], b.demands, results[b.id].deflection
+                    rows.append([
+                        b.story, b.label, f"{b.clear_span_m:.2f}", f"{d.mu_pos_kN_m:.0f}", f"{abs(d.mu_neg_kN_m):.0f}", f"{d.vu_kN:.0f}",
+                        f"{d.tu_kN_m:.1f}", f"{r.max_utilization:.2f}",
+                        f"{x.long_term_mm:.1f} / {x.long_limit_mm:.1f}" if x else "-", r.status,
+                    ])
+                _table(doc, rows, [2.5, 1.5, 1.6, 1.4, 1.4, 1.4, 1.4, 1.5, 2.9, 1.8])
+                doc.add_paragraph("Factored forces, largest along the beam, in kN and m. Deflection: calculated / limit.")
+
     def _summary(self, doc: Document, beams: list[BeamModel], results: dict[str, BeamResult]) -> None:
         doc.add_heading("Summary", level=1)
         rows = [["Story", "Beam", "Type", "Size", "Mu+", "Mu-", "Vu", "Tu", "Max ratio", "Steel (t)", "t/m³", "Status"]]
@@ -293,9 +396,9 @@ class ReportGenerator:
         )
 
     # ---- one beam --------------------------------------------------------------
-    def _beam(self, doc, data: ProjectData, beam: BeamModel, result: BeamResult, img_dir: Path, number: int) -> None:
-        doc.add_page_break()
-        heading = doc.add_heading(f"{beam.story} - Beam {beam.label}", level=1)
+    def _beam(self, doc, data: ProjectData, beam: BeamModel, result: BeamResult, img_dir: Path, number: int, level: int = 1, new_page: bool = False) -> None:
+        heading = doc.add_heading(f"{beam.story} - Beam {beam.label}", level=level)
+        heading.paragraph_format.page_break_before = new_page
         run = heading.add_run(f"   {result.status}")
         run.font.color.rgb = RGBColor.from_string(STATUS_RGB[result.status])
         g, m, q = beam.geometry, beam.materials, beam_quantities(beam, self.ratio)
@@ -317,10 +420,16 @@ class ReportGenerator:
         ):
             rows.append([label, *(text(*zone) for zone in zones)])
         lines = [check_lines(z, c) for z, _, c in zones]
+        combos = governing_combos(beam, self.ratio)
         for i, line in enumerate(lines[0]):
-            rows.append([f"{line.name} ({line.unit})", *(f"{x[i].text}  ({x[i].ratio:.2f})" for x in lines)])
+            rows.append([f"{line.name} ({line.unit})", *(
+                f"{x[i].text}  ({x[i].ratio:.2f})" + (f"\n{combos[z.name][line.name]}" if line.name in combos[z.name] else "")
+                for (z, _, _), x in zip(zones, lines)
+            )])
         rows.append(["Status", *(c.status for _, _, c in zones)])
         _table(doc, rows, [4.6, 4.2, 4.2, 4.2])
+        if any(combos.values()):
+            doc.add_paragraph("Under each force: the ETABS combination it comes from.")
 
         if result.deflection:
             x = result.deflection
@@ -345,9 +454,9 @@ class ReportGenerator:
             doc.add_picture(str(diagram), width=Cm(14))
             doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
 
-        doc.add_heading(f"Calculations, beam {beam.label}", level=2)
+        doc.add_heading(f"Calculations, beam {beam.label}", level=min(level + 1, 3))
         doc.add_paragraph("Each check is shown for the zone where it governs. The table above gives the other zones.").paragraph_format.keep_with_next = True
-        for section in build_note(beam, result):
+        for section in build_note(beam, result, combos):
             self._equations(doc, section)
 
     @staticmethod

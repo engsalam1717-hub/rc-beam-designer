@@ -23,6 +23,7 @@ RELEASE_M3 = 5  # place in the lists of GetReleases: U1, U2, U3, R1, R2, R3
 ORIENTATION_COLUMN, ORIENTATION_BEAM = 1, 2  # eFrameDesignOrientation: Column 1, Beam 2, Brace 3
 PROCEDURE_CONCRETE = 2  # Concrete Frame Design
 CASE_FINISHED = 4  # GetCaseStatus: 1 not run, 2 could not start, 3 not finished, 4 finished
+COMBO_KINDS = {1: "Envelope", 2: "Absolute sum", 3: "SRSS", 4: "Range"}
 FRAMING_TYPE = 1  # item of the concrete design overwrites
 ITEM_OBJECT_ELM = 0  # eItemTypeElm.ObjectElm
 NAME_IS_COMBO = 1  # eCNameType: LoadCase 0, LoadCombo 1
@@ -49,6 +50,15 @@ class ComboInfo:
     ultimate: bool  # suggestion only; the user decides
     cases: list[str] = field(default_factory=list)  # load cases in it, also through other combinations
     not_run: list[str] = field(default_factory=list)  # those without results
+    parts: list[str] = field(default_factory=list)  # other combinations inside it
+    kind: int | None = 0  # 0 sum, 1 envelope, 2 absolute sum, 3 SRSS, 4 range; None = not read
+
+    @property
+    def full_formula(self) -> str:
+        """The formula with the kind of combination, where it is not a plain sum."""
+        if self.kind == 0:
+            return self.formula
+        return f"{COMBO_KINDS.get(self.kind, 'Kind not read, factors')}: {self.formula}"
 
 
 @dataclass
@@ -144,6 +154,12 @@ class EtabsClient:
                 raise EtabsConnectionError("The model has no load combinations.")
             items = {str(n): self._combo_items(str(n)) for n in names}
             self.load_cases = self._read_cases()
+            kinds = {name: self._combo_kind(name) for name in items}
+
+        def parts_of(name: str, depth: int = 0) -> list[str]:
+            inner = [str(case) for kind, case, _ in items.get(name, ()) if kind == NAME_IS_COMBO]
+            deeper = [p for n in inner for p in parts_of(n, depth + 1)] if depth < 10 else []
+            return list(dict.fromkeys(inner + deeper))
 
         def cases_of(name: str, depth: int = 0) -> list[str]:
             found: dict[str, None] = {}
@@ -163,9 +179,18 @@ class EtabsClient:
                 self._looks_ultimate(name, items),
                 inside[name],
                 [c for c in inside[name] if c in self.load_cases and not self.load_cases[c].finished],
+                parts_of(name),
+                kinds[name],
             )
             for name in items
         ]
+
+    def _combo_kind(self, name: str) -> int | None:
+        try:
+            return int(unpack(self.sap_model.RespCombo.GetTypeOAPI(name), "GetTypeOAPI")[0])
+        except Exception as exc:
+            logger.warning("Type of combination '%s' not read: %s", name, exc)
+            return None
 
     def _read_cases(self) -> dict[str, LoadCase]:
         """Empty if ETABS does not answer; the import itself does not need it."""

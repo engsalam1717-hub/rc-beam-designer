@@ -9,6 +9,7 @@ from dataclasses import asdict, astuple, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from rc_beam_designer.integrations.model_check import LoadInfo, SeismicDirection
 from rc_beam_designer.models.beam import (
     BeamDemands,
     BeamModel,
@@ -41,6 +42,7 @@ class ProjectData:
     combos: list[str] = field(default_factory=list)
     model_file: str = ""
     types: list[BeamType] = field(default_factory=list)
+    loads: LoadInfo | None = None  # None: imported before the program kept them
 
 
 def _build(cls: type, data: dict[str, Any]) -> Any:
@@ -82,6 +84,14 @@ def _settings(data: dict[str, Any]) -> DesignSettings:
     return settings
 
 
+def _loads(data: dict[str, Any] | None) -> LoadInfo | None:
+    if not data:
+        return None
+    info = _build(LoadInfo, data)
+    info.seismic = [_build(SeismicDirection, d) for d in info.seismic]
+    return info
+
+
 def save(path: Path, project: ProjectData) -> None:
     content = {
         "format": FORMAT,
@@ -91,6 +101,7 @@ def save(path: Path, project: ProjectData) -> None:
         "combos": project.combos,
         "model_file": project.model_file,
         "types": [asdict(t) for t in project.types],
+        "loads": asdict(project.loads) if project.loads else None,
         "beams": [_beam_to_dict(b) for b in project.beams],
     }
     # Write beside the target first, so a failure cannot damage the old file.
@@ -113,6 +124,7 @@ def load(path: Path) -> ProjectData:
             combos=list(content["combos"]),
             model_file=content["model_file"],
             types=[_build(BeamType, t) for t in content.get("types", [])],
+            loads=_loads(content.get("loads")),
         )
     except (ValueError, KeyError, TypeError, IndexError) as exc:
         raise ProjectFileError(f"The project file is damaged or not valid: {exc}") from exc

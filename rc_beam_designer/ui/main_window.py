@@ -773,16 +773,20 @@ class MainWindow(QMainWindow):
 
     # ---- output ----------------------------------------------------------------------
     def on_report(self) -> None:
-        dialog = ReportSettingsDialog(self.controller.data.meta, self)
+        dialog = ReportSettingsDialog(self.controller.data.meta, self.controller.short_note, self)
         if not dialog.exec():
             return
         self.controller.data.meta, out_dir, pdf = dialog.values()
+        self.controller.short_note = short = dialog.short.isChecked()
         self.controller.dirty = True
+        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            out = self.controller.generate_report(out_dir, self.selected_ids() or None, pdf, dialog.governing.isChecked())
+            out = self.controller.generate_report(out_dir, self.selected_ids() or None, pdf, short)
         except Exception as exc:
+            QApplication.restoreOverrideCursor()
             self.show_error("Report error", exc)
             return
+        QApplication.restoreOverrideCursor()
         self._update_title()
         self.log_message(f"Report created: {out}")
         QMessageBox.information(self, "Report", f"Report created:\n{out}")

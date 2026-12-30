@@ -273,8 +273,15 @@ def _deflection(beam: BeamModel, x: Deflection) -> NoteSection:
     return note
 
 
-def build_note(beam: BeamModel, result: BeamResult) -> list[NoteSection]:
-    """One section for each check, at the zone where it governs."""
+def build_note(beam: BeamModel, result: BeamResult, combos: dict[str, dict[str, str]] | None = None) -> list[NoteSection]:
+    """One section for each check, at the zone where it governs. combos: from governing_combos, for the titles."""
+
+    def add(section: NoteSection, zone: BeamZone, force: str) -> None:
+        combo = (combos or {}).get(zone.name, {}).get(force)
+        if combo:
+            section.title += f", {force} from {combo}"
+        sections.append(section)
+
     pairs = [(z, result.zones[z.name]) for z in beam.zones]
 
     def governing(value):
@@ -284,9 +291,11 @@ def build_note(beam: BeamModel, result: BeamResult) -> list[NoteSection]:
     for key, name in (("pos", "utilization_flex_pos"), ("neg", "utilization_flex_neg")):
         zone, r = governing(lambda x: getattr(x, name))
         if r.values[f"{key}_mu"] > 0:
-            sections.append(_flexure(beam, zone, r, key))
-    sections.append(_shear(beam, *governing(lambda x: x.utilization_shear)))
-    sections.append(_torsion(beam, *governing(lambda x: (x.utilization_torsion, x.values["tu"]))))
+            add(_flexure(beam, zone, r, key), zone, "Mu+" if key == "pos" else "Mu-")
+    zone, r = governing(lambda x: x.utilization_shear)
+    add(_shear(beam, zone, r), zone, "Vu")
+    zone, r = governing(lambda x: (x.utilization_torsion, x.values["tu"]))
+    add(_torsion(beam, zone, r), zone, "Tu")
     if result.deflection:
         sections.append(_deflection(beam, result.deflection))
     return sections

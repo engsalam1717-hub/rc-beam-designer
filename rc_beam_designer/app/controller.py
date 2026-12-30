@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
+import json
 import logging
 from pathlib import Path
 from typing import Iterable
@@ -16,7 +17,7 @@ from rc_beam_designer.design.quantities import Quantities, beam_quantities
 from rc_beam_designer.design.types import TypeDesigner, TypeOption, schedule, size_key
 from rc_beam_designer.design.zones import update_zones
 from rc_beam_designer.integrations.etabs_client import ComboInfo, EtabsClient
-from rc_beam_designer.integrations.model_check import QUAKE, ModelCheck
+from rc_beam_designer.integrations.model_check import QUAKE, ModelCheck, load_info
 from rc_beam_designer.integrations.offline_data import sample_beams
 from rc_beam_designer.models.beam import BeamModel, BeamResult, BeamType, DesignSettings, ProjectMeta
 from rc_beam_designer.reporting.exporters import export_summary
@@ -33,6 +34,9 @@ class AppController:
         self.offline_mode = offline_mode
         self.default_types_file = default_output_dir() / "beam_types.json"
         self.etabs = EtabsClient()
+        self._combos: list[ComboInfo] = []  # of the open ETABS model, as last read
+        self._model_check: ModelCheck | None = None
+        self.preferences_file = default_output_dir() / "preferences.json"
         self.reporter = ReportGenerator()
         self.new_project()
 
@@ -82,10 +86,12 @@ class AppController:
     def list_combos(self) -> list[ComboInfo]:
         """Connect again each time, so a restarted ETABS is found."""
         self.etabs.connect()
-        return self.etabs.list_combos()
+        self._combos, self._model_check = self.etabs.list_combos(), None
+        return self._combos
 
     def check_model(self, combos: list[ComboInfo]) -> ModelCheck:
-        return self.etabs.check_model(combos, self.settings.spectrum_limit)
+        self._model_check = self.etabs.check_model(combos, self.settings.spectrum_limit)
+        return self._model_check
 
     def gravity_only(self, combos: list[ComboInfo], chosen: list[str]) -> bool:
         """True if the model has earthquake combinations with results and none of them is chosen."""
@@ -127,6 +133,7 @@ class AppController:
             update_zones(beam, self.settings.ratios)
             self.check(beam.id)
         self.imported_ids = [b.id for b in imported]
+        self.data.loads = load_info(self.etabs.load_cases, self._combos, combos, self._model_check) if self._combos and not self.offline_mode else None
         self.data.combos, self.data.model_file = list(combos), model_file
         self.dirty = True
         messages = [f"Imported {len(new_ids)} new beams, updated {len(imported) - len(new_ids)}."]
@@ -242,12 +249,28 @@ class AppController:
 
     # ---- output ------------------------------------------------------------
     def generate_report(
-        self, out_dir: str, selected_ids: list[str] | None = None, pdf: bool = True, governing_only: bool = False
+        self, out_dir: str, selected_ids: list[str] | None = None, pdf: bool = True, short: bool = False
     ) -> Path:
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
         beams = [b for b in self.beams if not selected_ids or b.id in selected_ids]
-        return self.reporter.generate(self.data, beams, self.results, out, pdf, governing_only)
+        return self.reporter.generate(self.data, beams, self.results, out, pdf, short)
+
+    @property
+    def short_note(self) -> bool:
+        """The kind of calculation note chosen last time; the short one at first."""
+        try:
+            return bool(json.loads(self.preferences_file.read_text(encoding="utf-8"))["short_note"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return True
+
+    @short_note.setter
+    def short_note(self, value: bool) -> None:
+        try:
+            self.preferences_file.parent.mkdir(parents=True, exist_ok=True)
+            self.preferences_file.write_text(json.dumps({"short_note": value}), encoding="utf-8")
+        except OSError as exc:
+            logger.warning("Preferences not saved: %s", exc)
 
     def cad_marks(self) -> dict[str, str]:
         """The mark of each beam in the drawing. It can change when other beams get another type."""

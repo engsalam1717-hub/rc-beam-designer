@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from PySide6.QtWidgets import QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit, QPushButton, QRadioButton, QVBoxLayout
 
 from rc_beam_designer.models.beam import ProjectMeta
 from rc_beam_designer.utils.paths import default_output_dir
 
 
 class ReportSettingsDialog(QDialog):
-    def __init__(self, meta: ProjectMeta, parent=None) -> None:
+    def __init__(self, meta: ProjectMeta, short: bool = True, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Report Settings")
         self.meta = meta
@@ -26,7 +26,9 @@ class ReportSettingsDialog(QDialog):
         self.out = QLineEdit(self.output_dir)
         self.pdf = QCheckBox("Generate PDF if available")
         self.pdf.setChecked(True)
-        self.governing = QCheckBox("Calculations only for the governing beam of each group (shorter report)")
+        self.short = QRadioButton("Short: full calculation of the most stressed beam of each type, a table for the others")
+        self.detailed = QRadioButton("Detailed: full calculation of every beam")
+        (self.short if short else self.detailed).setChecked(True)
 
         for k, w in [
             ("Project title", self.project_title),
@@ -45,7 +47,8 @@ class ReportSettingsDialog(QDialog):
         browse = QPushButton("Browse")
         browse.clicked.connect(self._pick_dir)
         f.addRow("", browse)
-        f.addRow("", self.governing)
+        f.addRow("Calculation note", self.short)
+        f.addRow("", self.detailed)
         f.addRow("", self.pdf)
 
         buttons = QHBoxLayout()
