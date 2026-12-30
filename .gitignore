@@ -1,0 +1,21 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.venv-build/
+build/
+dist/
+update.zip
+
+# Project data: may hold client information
+*.rcbeam
+!tests/data/*.rcbeam
+*.EDB
+*.edb
+*.dxf
+*.dwg
+*.docx
+*.xlsx
+*.pdf
+report_images/
+*.log
