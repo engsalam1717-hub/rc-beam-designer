@@ -67,6 +67,7 @@ design_engine.RCBeamDesigner.check = weaker
 changes, _ = ref.compare(folder)
 assert why(changes) == {"4": ref.WHY["calculation"]}, why(changes)
 assert any(x.item == "Left / Vu / capacity" and abs(x.after / x.before - 0.999) < 1e-9 for x in changes)
+assert "Left / Vu / capacity" in ref.summary(changes, 8)[1], ref.summary(changes, 8)
 design_engine.RCBeamDesigner.check = real
 
 # a status change is in the summary, and a stronger demand also changes the type

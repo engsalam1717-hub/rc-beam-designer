@@ -244,9 +244,10 @@ def summary(changes: list[Change], count: int) -> list[str]:
     lines = [f"Changed: {len(beams.keys() - {''})} of {count} beams."]
     for beam_id, items in beams.items():
         first = [c for c in items if c.item in ("status", "type", "max ratio", "CAD mark", "beam")] if beam_id else items
+        first = first or items[:2]  # nothing of the headline changed: show what did
         text = ", ".join(f"{c.item} {_short(c.before)} -> {_short(c.after)}" for c in first[:8])
         rest = len(items) - len(first[:8])
-        more = (" and " if text else "") + f"{rest} more items" if rest else ""
+        more = f" and {rest} more items" if rest > 0 else ""
         name = f"{items[0].where} ({beam_id})" if beam_id else "Whole project"
         lines.append(f"{name}: {text}{more}. {items[0].why}.")
     return lines
