@@ -10,6 +10,7 @@ update.zip
 # Project data: may hold client information
 *.rcbeam
 !tests/data/*.rcbeam
+Reference*.json
 *.EDB
 *.edb
 *.dxf

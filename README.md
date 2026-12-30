@@ -85,4 +85,5 @@ The log file is `%TEMP%\RCBeamDesigner.log`.
 - Frames that cannot be read (columns, other section shapes, non-concrete) are listed as skipped, never replaced by default data.
 - Bars are in one or two layers. Not covered: seismic detailing (ACI 318-19 Chapter 18) and deep beams. The deflection of a cantilever does not include the rotation of its support.
 - Tests: `pip install pytest`, then `python -m pytest tests`.
+- Reference results: `python tests/reference.py save Project.rcbeam Folder` keeps the results of a project, and `python tests/reference.py compare Folder` lists the beams that a changed program gives other results, and why. Set `RC_BEAM_REFERENCE` to the folder to include it in the tests. The folder holds model data: keep it out of the repository.
 - All calculations are in SI units (kN, m, mm, MPa).

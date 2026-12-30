@@ -1,6 +1,7 @@
-src=open(__import__('pathlib').Path(__file__).with_name('check_window.py'),encoding='utf-8').read().split('for b in c.beams: c.assign_type')[0]
-exec(src)
+import sys; sys.path.insert(0,str(__import__('pathlib').Path(__file__).resolve().parents[1]))
+from simulated_window import *
 import copy
+from dataclasses import replace
 from types import SimpleNamespace as N
 from rc_beam_designer.ui import main_window as mw
 boxes=[]; mw.QMessageBox.information=lambda *a,**k: boxes.append(a[2])
@@ -22,7 +23,7 @@ now={b.id:b.beam_type for b in c.beams}; [c.assign_type(i) for i in now if i!='1
 c.settings.assign_after_import=False; n=len(boxes); c.get_beam('5').beam_type='X'; w.on_import(); assert len(boxes)==n and c.get_beam('5').beam_type=='X'
 # B32 like: top steel along the whole beam
 from rc_beam_designer.models.beam import BeamDemands
-b=copy.deepcopy(beams[0]); b.id='140'; b.length_m=4.3; b.materials=replace(b.materials,fy_mpa=411.9,fyt_mpa=411.9,fc_mpa=30) if 'replace' in globals() else b.materials
+b=copy.deepcopy(beams[0]); b.id='140'; b.length_m=4.3; b.materials=replace(b.materials,fy_mpa=411.9,fyt_mpa=411.9,fc_mpa=30)
 for z,(p,m,v) in zip(b.zones,((62.3,151.7,174.1),(67.4,142.3,166.2),(67.4,148.5,240.1))): z.demands=BeamDemands(mu_pos_kN_m=p,mu_neg_kN_m=m,vu_kN=v)
 c.beams.append(b); print(c.assign_type('140'),b.beam_type,c.results['140'].status,round(c.results['140'].max_utilization,3)); assert b.beam_type=='B20'
 from rc_beam_designer.ui.dialogs import DesignSettingsDialog
