@@ -59,7 +59,7 @@ assert len(D.sections)==3 and [x.orientation for x in D.sections]==[0,0,0]
 c.settings.spectrum_limit=.85; 
 body=list(D.element.body); from docx.oxml.ns import qn
 for i,e in enumerate(body):  # no empty line between a table and a new page
-    if e.tag==qn('w:p') and e.find('.//'+qn('w:pageBreakBefore')) is not None: assert not(body[i-2].tag==qn('w:tbl') and not ''.join(body[i-1].itertext())), ''.join(e.itertext())
+    if e.tag==qn('w:p') and any(k.get(qn('w:val'),'1') not in ('0','false') for k in e.iter(qn('w:pageBreakBefore'))): assert not(body[i-2].tag==qn('w:tbl') and not ''.join(body[i-1].itertext())), ''.join(e.itertext())
 assert 'in the table below' in s and 'at the end of this chapter' in s
 # a tall narrow building with many short beams: no text on another text or on a beam
 from rc_beam_designer.reporting import story_plan as sp, report_generator as rg
