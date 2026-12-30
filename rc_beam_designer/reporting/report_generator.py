@@ -38,6 +38,7 @@ from rc_beam_designer.reporting.story_plan import UPRIGHT, WIDE, is_upright, sto
 logger = logging.getLogger(__name__)
 STATUS_RGB = {"PASS": "1B8A4B", "REVIEW": "B86E00", "FAIL": "C62828", "OK": "1B8A4B", "NOT OK": "C62828"}
 ACCENT = "1F4E9E"
+SHORT_TABLE = 6  # beams
 
 
 def _shade(cell, color: str) -> None:
@@ -98,6 +99,13 @@ def _together(doc: Document, start: int) -> None:
 
 def _place(doc: Document) -> int:
     return len(doc.element.body) - 1  # the last element holds the page setup
+
+
+def _drop_last_gap(doc: Document) -> None:
+    """Remove the empty line after a last table: before a new page it could end up alone on a blank one."""
+    last = list(doc.element.body)[-3:-1]  # the last element holds the page setup
+    if len(last) == 2 and last[0].tag == qn("w:tbl") and last[1].tag == qn("w:p") and not Paragraph(last[1], doc).text:
+        doc.element.body.remove(last[1])
 
 
 def _field(paragraph, code: str) -> None:
@@ -285,6 +293,7 @@ class ReportGenerator:
 
     @staticmethod
     def _earthquake(doc: Document, data: ProjectData) -> None:
+        _drop_last_gap(doc)
         doc.add_heading("Earthquake", level=1).paragraph_format.page_break_before = data.loads is not None
         loads = data.loads
         if loads is None:
@@ -345,30 +354,39 @@ class ReportGenerator:
             worst = max(group.beams, key=lambda b: (STATUS_ORDER[results[b.id].status], results[b.id].max_utilization))
             full = [worst] + [b for b in group.beams if b is not worst and results[b.id].status != "PASS"]
             rest = [b for b in group.beams if not any(b is x for x in full)]
+            early = 0 < len(rest) <= SHORT_TABLE  # there is room for it on the first page of the chapter
             count = len(group.beams)
+            _drop_last_gap(doc)
             kind = group.name if group.name.startswith("Similar") else f"Type {group.name}"
             doc.add_heading(f"{kind}, CAD mark {self.marks.get(worst.id, '-')}: {count} beam{'s' if count > 1 else ''}", level=1).paragraph_format.page_break_before = place > 0
             text = "Full calculation of the most stressed beam"
             if len(full) > 1:
                 text += " and of every beam that does not pass"
-            doc.add_paragraph(f"{text}{'. The other beams are in the table at the end of this chapter' if rest else ''}.")
+            doc.add_paragraph(f"{text}{'. The other beams are in the table ' + ('below' if early else 'at the end of this chapter') if rest else ''}.")
+            title = f"Other beams of {'type ' + group.name if kind.startswith('Type') else group.name}"
+            if early:
+                self._others(doc, title, rest, results)
             for i, beam in enumerate(full):
                 number += 1
                 self._beam(doc, data, beam, results[beam.id], img_dir, number, level=2, new_page=i > 0)
-            if rest:
-                doc.add_heading(f"Other beams of {'type ' + group.name if kind.startswith('Type') else group.name}", level=2)
-                rows = [["Story", "Beam", "Clear span (m)", "Mu+", "Mu-", "Vu", "Tu", "Max ratio", "Long-term defl. (mm)", "Status"]]
-                for b in sorted(rest, key=lambda b: -results[b.id].max_utilization):
-                    r, d, x = results[b.id], b.demands, results[b.id].deflection
-                    rows.append([
-                        b.story, b.label, f"{b.clear_span_m:.2f}", f"{d.mu_pos_kN_m:.0f}", f"{abs(d.mu_neg_kN_m):.0f}", f"{d.vu_kN:.0f}",
-                        f"{d.tu_kN_m:.1f}", f"{r.max_utilization:.2f}",
-                        f"{x.long_term_mm:.1f} / {x.long_limit_mm:.1f}" if x else "-", r.status,
-                    ])
-                doc.add_paragraph(
-                    "Factored forces, largest along the beam, in kN and m. Deflection: calculated / limit."
-                ).paragraph_format.keep_with_next = True
-                _table(doc, rows, [2.5, 1.5, 1.6, 1.4, 1.4, 1.4, 1.4, 1.5, 2.9, 1.8])
+            if rest and not early:
+                self._others(doc, title, rest, results)
+
+    @staticmethod
+    def _others(doc: Document, title: str, beams: list[BeamModel], results) -> None:
+        doc.add_heading(title, level=2)
+        doc.add_paragraph(
+            "Factored forces, largest along the beam, in kN and m. Deflection: calculated / limit."
+        ).paragraph_format.keep_with_next = True
+        rows = [["Story", "Beam", "Clear span (m)", "Mu+", "Mu-", "Vu", "Tu", "Max ratio", "Long-term defl. (mm)", "Status"]]
+        for b in sorted(beams, key=lambda b: -results[b.id].max_utilization):
+            r, d, x = results[b.id], b.demands, results[b.id].deflection
+            rows.append([
+                b.story, b.label, f"{b.clear_span_m:.2f}", f"{d.mu_pos_kN_m:.0f}", f"{abs(d.mu_neg_kN_m):.0f}", f"{d.vu_kN:.0f}",
+                f"{d.tu_kN_m:.1f}", f"{r.max_utilization:.2f}",
+                f"{x.long_term_mm:.1f} / {x.long_limit_mm:.1f}" if x else "-", r.status,
+            ])
+        _table(doc, rows, [2.5, 1.5, 1.6, 1.4, 1.4, 1.4, 1.4, 1.5, 2.9, 1.8])
 
     def _summary(self, doc: Document, beams: list[BeamModel], results: dict[str, BeamResult]) -> None:
         doc.add_heading("Summary", level=1)
