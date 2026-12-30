@@ -10,7 +10,8 @@ from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn
-from docx.shared import Cm, Pt, RGBColor
+from docx.shared import Cm, Inches, Pt, RGBColor
+from docx.text.paragraph import Paragraph
 
 from rc_beam_designer.app.project_io import ProjectData
 from rc_beam_designer.design.design_engine import NOT_COVERED
@@ -32,7 +33,7 @@ from rc_beam_designer.models.beam import (
 from rc_beam_designer.reporting.calc_note import NoteSection, build_note
 from rc_beam_designer.reporting.equations import to_omml
 from rc_beam_designer.reporting.sketches import demand_diagram, section_sketch
-from rc_beam_designer.reporting.story_plan import story_plan
+from rc_beam_designer.reporting.story_plan import UPRIGHT, WIDE, is_upright, story_plan
 
 logger = logging.getLogger(__name__)
 STATUS_RGB = {"PASS": "1B8A4B", "REVIEW": "B86E00", "FAIL": "C62828", "OK": "1B8A4B", "NOT OK": "C62828"}
@@ -70,9 +71,9 @@ def _table(doc: Document, rows: list[list[str]], widths: list[float] | None = No
     table = doc.add_table(rows=len(rows), cols=len(rows[0]))
     table.style = "Table Grid"
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
-    for i, row in enumerate(rows):
-        for j, text in enumerate(row):
-            cell = table.cell(i, j)
+    # table.cell() builds the list of all cells again at every call, which is slow in long tables.
+    for i, (row, line) in enumerate(zip(rows, table.rows)):
+        for j, (text, cell) in enumerate(zip(row, line.cells)):
             if i == 0:
                 _shade(cell, ACCENT)
                 _write(cell, text, True, "FFFFFF")
@@ -86,6 +87,17 @@ def _table(doc: Document, rows: list[list[str]], widths: list[float] | None = No
     for row in table.rows:
         row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
     doc.add_paragraph().paragraph_format.space_after = Pt(2)
+
+
+def _together(doc: Document, start: int) -> None:
+    """Keep everything from this place in the document to its end on one page."""
+    paragraphs = [p for element in list(doc.element.body)[start:] for p in element.iter(qn("w:p"))]
+    for p in paragraphs[:-1]:
+        Paragraph(p, doc).paragraph_format.keep_with_next = True
+
+
+def _place(doc: Document) -> int:
+    return len(doc.element.body) - 1  # the last element holds the page setup
 
 
 def _field(paragraph, code: str) -> None:
@@ -306,20 +318,22 @@ class ReportGenerator:
             run.font.color.rgb = RGBColor.from_string(STATUS_RGB["OK" if d.enough else "NOT OK"])
 
     def _plans(self, doc: Document, data: ProjectData, beams: list[BeamModel], results, img_dir: Path) -> None:
-        """A landscape page for each story, then upright pages again."""
+        """A page for each story: landscape, or upright where the plan comes out larger that way."""
         stories = list(dict.fromkeys(b.story for b in sorted(beams, key=lambda b: -b.elevation_m)))
         wanted = {b.id for b in beams}
+        upright = is_upright([b for b in data.beams if b.story in stories])
         section = doc.add_section(WD_SECTION.NEW_PAGE)
-        section.orientation, section.page_width, section.page_height = WD_ORIENT.LANDSCAPE, Cm(29.7), Cm(21)
+        if not upright:
+            section.orientation, section.page_width, section.page_height = WD_ORIENT.LANDSCAPE, Cm(29.7), Cm(21)
         for number, story in enumerate(stories, start=1):
             doc.add_heading(f"Plan of {story}", level=1).paragraph_format.page_break_before = number > 1
             doc.add_paragraph("CAD mark and largest needed / capacity of each beam.").paragraph_format.keep_with_next = True
             mine = [b for b in data.beams if b.story == story]
             path = story_plan(
                 [b for b in mine if b.id in wanted], [b for b in mine if b.id not in wanted], results, self.marks,
-                img_dir / f"plan_{number:02d}.png",
+                img_dir / f"plan_{number:02d}.png", upright,
             )
-            doc.add_picture(str(path), width=Cm(24.5))
+            doc.add_picture(str(path), width=Inches((UPRIGHT if upright else WIDE)[0]))
             doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
         section = doc.add_section(WD_SECTION.NEW_PAGE)
         section.orientation, section.page_width, section.page_height = WD_ORIENT.PORTRAIT, Cm(21), Cm(29.7)
@@ -351,8 +365,10 @@ class ReportGenerator:
                         f"{d.tu_kN_m:.1f}", f"{r.max_utilization:.2f}",
                         f"{x.long_term_mm:.1f} / {x.long_limit_mm:.1f}" if x else "-", r.status,
                     ])
+                doc.add_paragraph(
+                    "Factored forces, largest along the beam, in kN and m. Deflection: calculated / limit."
+                ).paragraph_format.keep_with_next = True
                 _table(doc, rows, [2.5, 1.5, 1.6, 1.4, 1.4, 1.4, 1.4, 1.5, 2.9, 1.8])
-                doc.add_paragraph("Factored forces, largest along the beam, in kN and m. Deflection: calculated / limit.")
 
     def _summary(self, doc: Document, beams: list[BeamModel], results: dict[str, BeamResult]) -> None:
         doc.add_heading("Summary", level=1)
@@ -378,6 +394,7 @@ class ReportGenerator:
 
     @staticmethod
     def _laps(doc: Document, beams: list[BeamModel]) -> None:
+        start = _place(doc)
         doc.add_heading("Development and lap lengths", level=1)
         dias = sorted({
             d for b in beams for z in b.zones for face in ("top", "bot") for n, d in z.reinforcement.bars(face) if n
@@ -394,6 +411,8 @@ class ReportGenerator:
             "class B, 1.3 ld (25.5.2.1). Top bars have more than 300 mm of concrete below them. The last columns compare "
             "with the lap of the standard detail."
         )
+        if len(shown) == 1:
+            _together(doc, start)
 
     # ---- one beam --------------------------------------------------------------
     def _beam(self, doc, data: ProjectData, beam: BeamModel, result: BeamResult, img_dir: Path, number: int, level: int = 1, new_page: bool = False) -> None:
@@ -447,17 +466,20 @@ class ReportGenerator:
             if text:
                 doc.add_paragraph(text, style="List Bullet")
         path = section_sketch(beam, data.settings.aggregate_mm, img_dir / f"{number:04d}_section.png")
-        doc.add_picture(str(path), width=Cm(14))
+        doc.add_picture(str(path), width=Cm(12.5))
         doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
         diagram = demand_diagram(beam, result, bar_limits(beam, self.ratio), img_dir / f"{number:04d}_forces.png")
         if diagram:
-            doc.add_picture(str(diagram), width=Cm(14))
+            doc.add_picture(str(diagram), width=Cm(12.5))
             doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
 
         doc.add_heading(f"Calculations, beam {beam.label}", level=min(level + 1, 3))
         doc.add_paragraph("Each check is shown for the zone where it governs. The table above gives the other zones.").paragraph_format.keep_with_next = True
+        start = _place(doc)
         for section in build_note(beam, result, combos):
+            start = _place(doc)
             self._equations(doc, section)
+        _together(doc, start)  # so that the last page of a beam never holds a single line
 
     @staticmethod
     def _equations(doc: Document, section: NoteSection) -> None:
@@ -468,7 +490,7 @@ class ReportGenerator:
             row = table.add_row()
             row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
             paragraph = row.cells[0].paragraphs[0]
-            paragraph.paragraph_format.space_before = paragraph.paragraph_format.space_after = Pt(3)
+            paragraph.paragraph_format.space_before = paragraph.paragraph_format.space_after = Pt(2)
             paragraph.paragraph_format.keep_with_next = number < 2
             paragraph._p.append(parse_xml(to_omml(step.equation)))
             if step.ok is not None:
